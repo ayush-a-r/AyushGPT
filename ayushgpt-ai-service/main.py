@@ -48,6 +48,8 @@ app.include_router(auth_router)
 client = MongoClient(MONGO_URI)
 vector_collection = client.ayushgpt_db.vectors
 
+chat_collection = client.ayushgpt_db.chat_history
+
 embeddings = GoogleGenerativeAIEmbeddings(
     model="gemini-embedding-2", 
     google_api_key=GOOGLE_API_KEY,
@@ -124,6 +126,9 @@ async def chat_endpoint(request: ChatRequest, current_user: str = Depends(verify
         else:
             reply_text = str(reply_content)
         
+        # Save the chat to MongoDB
+        chat_collection.insert_one({"user_id": current_user, "role": "user", "text": user_message})
+        chat_collection.insert_one({"user_id": current_user, "role": "ai", "text": reply_text})
         return ChatResponse(reply=reply_text)
        
         
@@ -131,10 +136,16 @@ async def chat_endpoint(request: ChatRequest, current_user: str = Depends(verify
         print(f"Chat Error: {e}") # Log the actual error for debugging
         raise HTTPException(status_code=500, detail=str(e))
 
-# Added this so your frontend's loadChatHistory doesn't hit a 404 error!
+
 @app.get("/chat/history")
 async def chat_history(current_user: str = Depends(verify_token)):
-    return {"history": []}
+    # 1. Ask MongoDB to find all messages for the logged-in user
+    # 2. {"_id": 0} tells MongoDB NOT to return the internal ID, because it breaks JSON formatting
+    history_cursor = chat_collection.find({"user_id": current_user}, {"_id": 0})
+    
+    # 3. Convert the cursor to a list and return it
+    history_list = list(history_cursor)
+    return {"history": history_list}
 
 @app.get("/health")
 async def health_check():
