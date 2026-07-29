@@ -93,9 +93,15 @@ function addMessage(text, sender) {
 }
 
 async function loadChatHistory() {
+    // Safely grab the token directly from storage to prevent 401 errors
+    const token = localStorage.getItem("token") || jwtToken;
+
     try {
         const res = await fetch(`${API_BASE_URL}/chat/history`, {
-            headers: { 'Authorization': `Bearer ${jwtToken}` }
+            headers: { 
+                'Authorization': `Bearer ${token}`,
+                'Content-Type': 'application/json'
+            }
         });
         const data = await res.json();
 
@@ -105,8 +111,13 @@ async function loadChatHistory() {
 
             if (data.history && data.history.length > 0) {
                 data.history.forEach(msg => {
-                    const sender = msg.type === 'human' ? 'user' : 'ai';
-                    addMessage(msg.data.content, sender);
+                    // 1. Identify sender: works with new MongoDB ('role') or old ('type')
+                    const sender = (msg.role === 'user' || msg.type === 'human') ? 'user' : 'ai';
+                    
+                    // 2. Extract text: looks for msg.text first, falls back to old msg.data.content
+                    const content = msg.text || (msg.data ? msg.data.content : "Error loading message");
+                    
+                    addMessage(content, sender);
                 });
             } else {
                 addMessage("Hi, I am Ayush's AI Twin! How can I help you?", "ai");
