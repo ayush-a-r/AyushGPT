@@ -16,6 +16,9 @@ from langchain_google_genai import GoogleGenerativeAIEmbeddings
 # Import the auth router and token verifier from your auth.py file!
 from auth import router as auth_router, verify_token
 
+# Semantic response cache: skips the Gemini call for repeated questions
+from semantic_cache import SemanticCache
+
 # Load environment variables
 load_dotenv()
 
@@ -56,7 +59,9 @@ embeddings = GoogleGenerativeAIEmbeddings(
     output_dimensionality=384
 )
 vector_store = MongoDBAtlasVectorSearch(collection=vector_collection, embedding=embeddings, index_name="vector_index")
-retriever = vector_store.as_retriever(search_kwargs={"k": 3})
+
+# Semantic cache backed by the same Atlas cluster (bounded, LFU-evicted)
+semantic_cache = SemanticCache(client, "ayushgpt_db", "response_cache")
 
 llm = ChatGoogleGenerativeAI(model="gemini-3.5-flash", google_api_key=GOOGLE_API_KEY, temperature=0.7)
 
@@ -75,13 +80,31 @@ class ChatRequest(BaseModel):
 
 class ChatResponse(BaseModel):
     reply: str
+    cached: bool = False
 
 # --- API Endpoints ---
 @app.post("/chat", response_model=ChatResponse)
 async def chat_endpoint(request: ChatRequest, current_user: str = Depends(verify_token)):
     user_message = request.message
-    
-    retrieved_docs = retriever.invoke(user_message)
+
+    # 1. Exact-match fast path: answers repeated questions with no embedding
+    #    call and no vector search at all.
+    cached_reply = semantic_cache.lookup_exact(user_message)
+
+    # 2. Semantic path: embed the question once; the same vector feeds the
+    #    paraphrase lookup, the memory retrieval, and the stored cache entry.
+    query_embedding = None
+    if cached_reply is None:
+        query_embedding = embeddings.embed_query(user_message)
+        cached_reply = semantic_cache.lookup_semantic(query_embedding)
+
+    if cached_reply is not None:
+        chat_collection.insert_one({"user_id": current_user, "role": "user", "text": user_message})
+        chat_collection.insert_one({"user_id": current_user, "role": "ai", "text": cached_reply})
+        return ChatResponse(reply=cached_reply, cached=True)
+
+    # 3. Cache miss: retrieve relevant memories with the embedding we already have.
+    retrieved_docs = vector_store.similarity_search_by_vector(query_embedding, k=3)
     context_text = "\n\n".join([doc.page_content for doc in retrieved_docs])
     
     system_prompt = """
@@ -129,7 +152,11 @@ async def chat_endpoint(request: ChatRequest, current_user: str = Depends(verify
         # Save the chat to MongoDB
         chat_collection.insert_one({"user_id": current_user, "role": "user", "text": user_message})
         chat_collection.insert_one({"user_id": current_user, "role": "ai", "text": reply_text})
-        return ChatResponse(reply=reply_text)
+
+        # 4. Populate the cache so future similar questions skip the LLM.
+        semantic_cache.store(user_message, reply_text, query_embedding)
+
+        return ChatResponse(reply=reply_text, cached=False)
        
         
     except Exception as e:
@@ -146,6 +173,16 @@ async def chat_history(current_user: str = Depends(verify_token)):
     # 3. Convert the cursor to a list and return it
     history_list = list(history_cursor)
     return {"history": history_list}
+
+@app.get("/cache/stats")
+async def cache_stats():
+    return semantic_cache.stats()
+
+@app.delete("/cache")
+async def clear_cache(current_user: str = Depends(verify_token)):
+    """Drop every cached answer. Call this after prompt/memory changes."""
+    removed = semantic_cache.clear()
+    return {"removed": removed}
 
 @app.get("/health")
 async def health_check():
