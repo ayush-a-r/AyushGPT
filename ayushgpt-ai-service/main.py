@@ -174,6 +174,23 @@ async def chat_history(current_user: str = Depends(verify_token)):
     history_list = list(history_cursor)
     return {"history": history_list}
 
+@app.delete("/chat/history")
+async def clear_chat_history(current_user: str = Depends(verify_token)):
+    """Delete all chat messages for the authenticated user."""
+    result = chat_collection.delete_many({"user_id": current_user})
+    return {"deleted": result.deleted_count}
+
+
+@app.delete("/account")
+async def delete_account(current_user: str = Depends(verify_token)):
+    """Permanently delete the user account and all their chat history."""
+    chat_collection.delete_many({"user_id": current_user})
+    # auth.py uses a separate motor async client; import the collection directly
+    from auth import users_collection
+    await users_collection.delete_one({"id": current_user})
+    return {"message": "Account deleted successfully."}
+
+
 @app.get("/cache/stats")
 async def cache_stats():
     return semantic_cache.stats()

@@ -125,8 +125,10 @@ body {
     font-size: 20px;
     cursor: pointer;
     transition: color 0.2s;
+    padding: 4px 6px;
 }
 .logout-btn:hover { color: #ff4757; }
+.delete-btn:hover { color: #ff4757; }
 
 .chat-box {
     flex: 1;

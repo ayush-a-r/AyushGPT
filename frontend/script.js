@@ -6,6 +6,8 @@ const passwordInput = document.getElementById('password-input');
 const loginBtn = document.getElementById('login-btn');
 const registerBtn = document.getElementById('register-btn');
 const logoutBtn = document.getElementById('logout-btn');
+const clearChatBtn = document.getElementById('clear-chat-btn');
+const deleteAccountBtn = document.getElementById('delete-account-btn');
 
 const chatBox = document.getElementById('chat-box');
 const userInput = document.getElementById('user-input');
@@ -73,6 +75,55 @@ logoutBtn.addEventListener('click', () => {
     chatApp.classList.add('hidden');
     loginScreen.classList.remove('hidden');
     chatBox.innerHTML = ''; 
+});
+
+// --- CLEAR CHAT ---
+clearChatBtn.addEventListener('click', async () => {
+    if (!confirm('Clear your entire chat history? This cannot be undone.')) return;
+
+    try {
+        const res = await fetch(`${API_BASE_URL}/chat/history`, {
+            method: 'DELETE',
+            headers: { 'Authorization': `Bearer ${jwtToken}` }
+        });
+
+        if (res.ok) {
+            chatBox.innerHTML = '';
+            chatBox.appendChild(typingIndicator);
+            addMessage("Chat history cleared. Fresh start!", "ai");
+        } else {
+            alert("Failed to clear chat. Try again.");
+        }
+    } catch (err) {
+        alert("Server connection failed.");
+    }
+});
+
+// --- DELETE ACCOUNT ---
+deleteAccountBtn.addEventListener('click', async () => {
+    if (!confirm('Delete your account? This will permanently remove your account and all chat history. This cannot be undone.')) return;
+    // Second confirmation since this is irreversible
+    if (!confirm('Are you sure? Your account will be gone forever.')) return;
+
+    try {
+        const res = await fetch(`${API_BASE_URL}/account`, {
+            method: 'DELETE',
+            headers: { 'Authorization': `Bearer ${jwtToken}` }
+        });
+
+        if (res.ok) {
+            localStorage.removeItem('ayushgpt_token');
+            jwtToken = null;
+            chatBox.innerHTML = '';
+            chatApp.classList.add('hidden');
+            loginScreen.classList.remove('hidden');
+            alert("Your account has been deleted.");
+        } else {
+            alert("Failed to delete account. Try again.");
+        }
+    } catch (err) {
+        alert("Server connection failed.");
+    }
 });
 
 // --- CHAT & MEMORY LOGIC ---
