@@ -131,19 +131,46 @@ const typingIndicator = document.createElement('div');
 typingIndicator.className = 'message ai-message typing-indicator';
 typingIndicator.innerHTML = '<div class="message-content">Ayush is typing...</div>';
 
-function addMessage(text, sender) {
+function addMessage(text, sender, pairId = null) {
     const messageDiv = document.createElement('div');
     messageDiv.className = `message ${sender}-message`;
+    if (pairId) messageDiv.dataset.pairId = pairId;
+
     const contentDiv = document.createElement('div');
     contentDiv.className = 'message-content';
     contentDiv.innerHTML = text.replace(/\n/g, '<br>');
     messageDiv.appendChild(contentDiv);
-    
+
+    // Show a delete button only on AI messages (deletes the whole pair)
+    if (sender === 'ai' && pairId) {
+        const deleteBtn = document.createElement('button');
+        deleteBtn.className = 'delete-pair-btn';
+        deleteBtn.title = 'Delete this exchange';
+        deleteBtn.innerHTML = '<i class="fa-solid fa-xmark"></i>';
+        deleteBtn.addEventListener('click', () => deleteMessagePair(pairId));
+        messageDiv.appendChild(deleteBtn);
+    }
+
     chatBox.insertBefore(messageDiv, typingIndicator);
     chatBox.scrollTop = chatBox.scrollHeight;
 }
 
-async function loadChatHistory() {
+async function deleteMessagePair(pairId) {
+    try {
+        const res = await fetch(`${API_BASE_URL}/chat/message/${pairId}`, {
+            method: 'DELETE',
+            headers: { 'Authorization': `Bearer ${jwtToken}` }
+        });
+        if (res.ok) {
+            // Remove both bubbles that share this pair_id from the DOM
+            document.querySelectorAll(`[data-pair-id="${pairId}"]`).forEach(el => el.remove());
+        } else {
+            alert("Failed to delete message. Try again.");
+        }
+    } catch (err) {
+        alert("Server connection failed.");
+    }
+}
     // Safely grab the token directly from storage to prevent 401 errors
     const token = localStorage.getItem("token") || jwtToken;
 
@@ -162,13 +189,9 @@ async function loadChatHistory() {
 
             if (data.history && data.history.length > 0) {
                 data.history.forEach(msg => {
-                    // 1. Identify sender: works with new MongoDB ('role') or old ('type')
                     const sender = (msg.role === 'user' || msg.type === 'human') ? 'user' : 'ai';
-                    
-                    // 2. Extract text: looks for msg.text first, falls back to old msg.data.content
                     const content = msg.text || (msg.data ? msg.data.content : "Error loading message");
-                    
-                    addMessage(content, sender);
+                    addMessage(content, sender, msg.pair_id || null);
                 });
             } else {
                 addMessage("Hi, I am Ayush's AI Twin! How can I help you?", "ai");
@@ -208,7 +231,7 @@ async function sendMessage() {
         
         // Fixed: The backend returns 'data.reply', not 'data.status'
         if (response.ok && data.reply) {
-            addMessage(data.reply, 'ai');
+            addMessage(data.reply, 'ai', data.pair_id || null);
         } else {
             addMessage("❌ Error: " + (data.detail || "Something went wrong"), 'ai');
         }

@@ -1,5 +1,6 @@
 import os
 import json
+import uuid
 from pydantic import BaseModel
 from dotenv import load_dotenv
 
@@ -81,6 +82,7 @@ class ChatRequest(BaseModel):
 class ChatResponse(BaseModel):
     reply: str
     cached: bool = False
+    pair_id: str = ""
 
 # --- API Endpoints ---
 @app.post("/chat", response_model=ChatResponse)
@@ -99,9 +101,10 @@ async def chat_endpoint(request: ChatRequest, current_user: str = Depends(verify
         cached_reply = semantic_cache.lookup_semantic(query_embedding)
 
     if cached_reply is not None:
-        chat_collection.insert_one({"user_id": current_user, "role": "user", "text": user_message})
-        chat_collection.insert_one({"user_id": current_user, "role": "ai", "text": cached_reply})
-        return ChatResponse(reply=cached_reply, cached=True)
+        pair_id = str(uuid.uuid4())
+        chat_collection.insert_one({"user_id": current_user, "role": "user", "text": user_message, "pair_id": pair_id})
+        chat_collection.insert_one({"user_id": current_user, "role": "ai", "text": cached_reply, "pair_id": pair_id})
+        return ChatResponse(reply=cached_reply, cached=True, pair_id=pair_id)
 
     # 3. Cache miss: retrieve relevant memories with the embedding we already have.
     retrieved_docs = vector_store.similarity_search_by_vector(query_embedding, k=3)
@@ -149,14 +152,16 @@ async def chat_endpoint(request: ChatRequest, current_user: str = Depends(verify
         else:
             reply_text = str(reply_content)
         
-        # Save the chat to MongoDB
-        chat_collection.insert_one({"user_id": current_user, "role": "user", "text": user_message})
-        chat_collection.insert_one({"user_id": current_user, "role": "ai", "text": reply_text})
+        # Save the chat to MongoDB with a shared pair_id so both messages
+        # can be deleted together as a unit.
+        pair_id = str(uuid.uuid4())
+        chat_collection.insert_one({"user_id": current_user, "role": "user", "text": user_message, "pair_id": pair_id})
+        chat_collection.insert_one({"user_id": current_user, "role": "ai", "text": reply_text, "pair_id": pair_id})
 
         # 4. Populate the cache so future similar questions skip the LLM.
         semantic_cache.store(user_message, reply_text, query_embedding)
 
-        return ChatResponse(reply=reply_text, cached=False)
+        return ChatResponse(reply=reply_text, cached=False, pair_id=pair_id)
        
         
     except Exception as e:
@@ -166,13 +171,21 @@ async def chat_endpoint(request: ChatRequest, current_user: str = Depends(verify
 
 @app.get("/chat/history")
 async def chat_history(current_user: str = Depends(verify_token)):
-    # 1. Ask MongoDB to find all messages for the logged-in user
-    # 2. {"_id": 0} tells MongoDB NOT to return the internal ID, because it breaks JSON formatting
+    # Exclude MongoDB's internal _id but include pair_id for per-pair deletion
     history_cursor = chat_collection.find({"user_id": current_user}, {"_id": 0})
-    
-    # 3. Convert the cursor to a list and return it
     history_list = list(history_cursor)
     return {"history": history_list}
+
+
+@app.delete("/chat/message/{pair_id}")
+async def delete_message_pair(pair_id: str, current_user: str = Depends(verify_token)):
+    """Delete both messages (user + AI) that share the given pair_id.
+    Verifies ownership before deleting so users can't remove each other's messages.
+    """
+    result = chat_collection.delete_many({"pair_id": pair_id, "user_id": current_user})
+    if result.deleted_count == 0:
+        raise HTTPException(status_code=404, detail="Message pair not found.")
+    return {"deleted": result.deleted_count}
 
 @app.delete("/chat/history")
 async def clear_chat_history(current_user: str = Depends(verify_token)):
