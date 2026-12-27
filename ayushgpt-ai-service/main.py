@@ -11,7 +11,8 @@ from fastapi.middleware.cors import CORSMiddleware
 from pymongo import MongoClient
 from langchain_mongodb import MongoDBAtlasVectorSearch
 from langchain_google_genai import ChatGoogleGenerativeAI
-from langchain_core.prompts import ChatPromptTemplate
+from langchain_core.prompts import ChatPromptTemplate, MessagesPlaceholder
+from langchain_core.messages import HumanMessage, AIMessage
 from langchain_google_genai import GoogleGenerativeAIEmbeddings
 
 # Import the auth router and token verifier from your auth.py file!
@@ -131,16 +132,33 @@ async def chat_endpoint(request: ChatRequest, current_user: str = Depends(verify
 
     prompt = ChatPromptTemplate.from_messages([
         ("system", system_prompt),
-        # MessagesPlaceholder(variable_name="chat_history"), # Uncomment when ready to use history
+        MessagesPlaceholder(variable_name="chat_history"),
         ("human", "{input}"),
     ])
     chain = prompt | llm
-    
+
+    # Fetch the last 5 pairs (10 documents) for sliding window context.
+    # Sort descending to get the most recent, then reverse to restore order.
+    recent_docs = list(
+        chat_collection.find({"user_id": current_user}, {"_id": 0, "role": 1, "text": 1})
+        .sort("_id", -1)
+        .limit(10)
+    )
+    recent_docs.reverse()
+
+    chat_history = []
+    for doc in recent_docs:
+        if doc["role"] == "user":
+            chat_history.append(HumanMessage(content=doc["text"]))
+        else:
+            chat_history.append(AIMessage(content=doc["text"]))
+
     try:
         response = chain.invoke({
             "style": STYLE_PROFILE,
             "context": context_text,
-            "input": user_message
+            "input": user_message,
+            "chat_history": chat_history,
         })
         
         # Explicitly extract content and convert to string to ensure Pydantic doesn't fail
