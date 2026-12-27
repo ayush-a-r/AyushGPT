@@ -171,8 +171,10 @@ async function deleteMessagePair(pairId) {
         alert("Server connection failed.");
     }
 }
+
+async function loadChatHistory() {
     // Safely grab the token directly from storage to prevent 401 errors
-    const token = localStorage.getItem("token") || jwtToken;
+    const token = localStorage.getItem("ayushgpt_token") || jwtToken;
 
     try {
         const res = await fetch(`${API_BASE_URL}/chat/history`, {
